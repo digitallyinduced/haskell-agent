@@ -88,6 +88,86 @@ spec = describe "model turns through the WebSocket transport" do
         Aeson.parseMaybe (Aeson.withObject "request" (Aeson..:? "previous_response_id")) (last submitted)
             `shouldBe` Just (Nothing :: Maybe Text.Text)
 
+    describe "instructions of models from GPT-6.2 on" do
+        it "sends them once, as the developer message leading the chain" do
+            requests <- newIORef []
+            result <- withModelServer requests (const False) \provider ->
+                withConnection provider \connection _ -> do
+                    first <- sendTurn connection (instructed "Hallo") Nothing
+                    case first of
+                        Left err -> pure (Left err)
+                        Right response ->
+                            sendTurn connection (instructed "Weiter") (Just response.responseId)
+            fmap (.responseId) result `shouldBe` Right "completed-response"
+            submitted <- readIORef requests
+            map instructionsField submitted `shouldBe` [Nothing, Nothing]
+            map inputField submitted `shouldBe`
+                [ Just (Aeson.toJSON [developer, messageItem RoleUser [inputText "Hallo"]])
+                , Just (Aeson.toJSON [messageItem RoleUser [inputText "Weiter"]])
+                ]
+
+        it "still sends instructions that changed within the chain" do
+            requests <- newIORef []
+            _ <- withModelServer requests (const False) \provider ->
+                withConnection provider \connection _ -> do
+                    Right first <- sendTurn connection (instructed "Hallo") Nothing
+                    sendTurn connection (instructed "Weiter")
+                        { Responses.instructions = Just "New instructions." }
+                        (Just first.responseId)
+            map instructionsField <$> readIORef requests
+                `shouldReturn` [Nothing, Just "New instructions."]
+
+        it "keeps them on a continuation of a chain the connection did not start" do
+            requests <- newIORef []
+            _ <- withModelServer requests (const False) \provider ->
+                withConnection provider \connection _ ->
+                    sendTurn connection (instructed "Weiter") (Just "stored-response")
+            map instructionsField <$> readIORef requests
+                `shouldReturn` [Just "You are the assistant."]
+
+        it "replays the leading message when a rejected turn requires a replacement socket" do
+            requests <- newIORef []
+            _ <- withModelServer requests (== 2) \provider ->
+                withConnection provider \connection _ -> do
+                    Right first <- sendTurn connection (instructed "Hallo") Nothing
+                    sendTurn connection (instructed "Weiter") (Just first.responseId)
+            replayed <- last <$> readIORef requests
+            instructionsField replayed `shouldBe` Nothing
+            inputField replayed `shouldBe` Just (Aeson.toJSON
+                [ developer
+                , messageItem RoleUser [inputText "Hallo"]
+                , messageItem RoleUser [inputText "Weiter"]
+                ])
+
+        it "leaves earlier models unchanged" do
+            requests <- newIORef []
+            _ <- withModelServer requests (const False) \provider ->
+                withConnection provider \connection _ -> do
+                    Right first <- sendTurn connection (instructed "Hallo")
+                        { Responses.model = Just "gpt-6.1-sol" } Nothing
+                    sendTurn connection (instructed "Weiter")
+                        { Responses.model = Just "gpt-6.1-sol" } (Just first.responseId)
+            map instructionsField <$> readIORef requests
+                `shouldReturn` replicate 2 (Just "You are the assistant.")
+
+instructed :: Text.Text -> ResponseCreateParams
+instructed value = defaultResponseCreateParams
+    { model = Just "gpt-6.2-sol"
+    , instructions = Just "You are the assistant."
+    , input = Just (ResponseInputItems [messageItem RoleUser [inputText value]])
+    }
+
+developer :: ResponseItem
+developer = messageItem RoleDeveloper [inputText "You are the assistant."]
+
+-- Raw wire inspection is generic protocol plumbing, not a domain payload.
+instructionsField :: Aeson.Value -> Maybe Text.Text
+instructionsField value =
+    Aeson.parseMaybe (Aeson.withObject "request" (Aeson..:? "instructions")) value >>= id
+
+inputField :: Aeson.Value -> Maybe Aeson.Value
+inputField = Aeson.parseMaybe (Aeson.withObject "request" (Aeson..: "input"))
+
 request :: ResponseCreateParams
 request = defaultResponseCreateParams
     { model = Just "gpt-test"

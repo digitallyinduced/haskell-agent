@@ -1,6 +1,9 @@
 -- | Request normalization for the ChatGPT Codex transport.
 module Agent.OpenAI.Request
     ( sanitizeCodexRequest
+    , instructionsTrailInput
+    , withLeadingInstructions
+    , leadingInstructionsMessage
     ) where
 
 import Agent.OpenAI.ModelMetadata (isCodexResponsesLiteModel)
@@ -10,8 +13,10 @@ import Agent.Responses.Request
     , stripReplayedInputStatus
     )
 import Agent.Responses.Types
+import qualified Agent.Responses.Types as Responses (ResponseCreateParams(..))
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Read as TextRead
 
 -- | Keep Codex-incompatible fields out of the serialized request.
 --
@@ -142,3 +147,63 @@ stripItemPassthrough = \case
                 }
             then Nothing
             else Just cleaned
+
+-- | Models starting with GPT-6.2 append the top-level @instructions@ after
+-- @input@, past every prompt-cache breakpoint, bill them as uncached input on
+-- every request, and do not carry them over with @previous_response_id@
+-- (OpenAI prompt caching guide). An application whose 36k-token instructions
+-- went in that field paid them fresh on every request after switching to
+-- gpt-6.2-sol, while its tools and history were read from the cache.
+instructionsTrailInput :: Text -> Bool
+instructionsTrailInput model = case Text.stripPrefix "gpt-" model of
+    Just rest -> case Text.splitOn "." (Text.takeWhile (/= '-') rest) of
+        [major, minor] -> atLeast62 (number major) (number minor)
+        [major] -> atLeast62 (number major) (Just 0)
+        _ -> False
+    Nothing -> False
+  where
+    number :: Text -> Maybe Int
+    number value = case TextRead.decimal value of
+        Right (parsed, "") -> Just parsed
+        _ -> Nothing
+    atLeast62 :: Maybe Int -> Maybe Int -> Bool
+    atLeast62 (Just major) (Just minor) = major > 6 || (major == 6 && minor >= 2)
+    atLeast62 _ _ = False
+
+-- | A complete request for such a model carries its instructions as the first
+-- item of its input, a developer message, as Codex sends its base
+-- instructions: the end of that message is a cache breakpoint, so every later
+-- request of the conversation reads it from the cache. A continuation
+-- (@previous_response_id@) is left unchanged: the server history it continues
+-- decides whether the instructions are already there ('Agent.OpenAI.Turn').
+withLeadingInstructions :: ResponseCreateParams -> ResponseCreateParams
+withLeadingInstructions request = case (request.model, request.instructions) of
+    (Just modelName, Just instructionText)
+        | instructionsTrailInput modelName
+        , not (Text.null (Text.strip instructionText))
+        , Nothing <- request.previousResponseId ->
+            request
+                { Responses.instructions = Nothing
+                , Responses.input = Just (ResponseInputItems
+                    (leadingInstructionsMessage instructionText : inputItems request.input))
+                }
+    _ -> request
+  where
+    inputItems = \case
+        Just (ResponseInputItems items) -> items
+        Just (ResponseInputText value) -> [message RoleUser value]
+        Nothing -> []
+
+-- | The developer message that leads the input in place of @instructions@.
+leadingInstructionsMessage :: Text -> ResponseItem
+leadingInstructionsMessage = message RoleDeveloper
+
+message :: ResponseRole -> Text -> ResponseItem
+message role value = MessageItem ResponseMessage
+    { messageId = Nothing
+    , role
+    , content = MessageContentParts [InputTextPart value Nothing]
+    , status = Nothing
+    , phase = Nothing
+    , passthrough = Nothing
+    }

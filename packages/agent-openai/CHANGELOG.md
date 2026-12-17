@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Send the `instructions` of GPT-6.2 and later models as a developer message
+  leading `input`, as Codex sends its base instructions. These models append
+  the top-level field after `input`, bill it uncached on every request and do
+  not carry it over with `previous_response_id`. `Agent.OpenAI.Turn` moves
+  them on the request that starts a chain and leaves them out of its
+  continuations with the same instructions; changed instructions and stored
+  continuations keep the field. The HTTP client moves them on every complete
+  request. Earlier models are unchanged.
+
+- Add `Agent.OpenAI.Turn.sendTurnWithEvents`, which streams provisional output
+  and resets the observer before every physical submission.
+
 - Allow native conversation recovery to load an authoritative durable transcript
   with `ConversationRecovery.loadReplay`, including pending input exactly once.
   This also enables account failover for stored continuations. History-loader

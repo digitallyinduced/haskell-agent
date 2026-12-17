@@ -8,6 +8,7 @@ import qualified Agent.OpenAI.CredentialSpec as CredentialSpec
 import qualified Agent.OpenAI.ErrorSpec as ErrorSpec
 import qualified Agent.OpenAI.FunctionalSpec as FunctionalSpec
 import qualified Agent.OpenAI.ImageGenerationSpec as ImageGenerationSpec
+import qualified Agent.OpenAI.LeadingInstructionsSpec as LeadingInstructionsSpec
 import qualified Agent.OpenAI.LoginSpec as LoginSpec
 import qualified Agent.OpenAI.LiveSpec as LiveSpec
 import qualified Agent.OpenAI.LoopBackendSpec as LoopBackendSpec
@@ -38,6 +39,7 @@ main = hspec do
     ErrorSpec.spec
     FunctionalSpec.spec
     ImageGenerationSpec.spec
+    LeadingInstructionsSpec.spec
     LoginSpec.spec
     LiveSpec.spec
     LoopBackendSpec.spec

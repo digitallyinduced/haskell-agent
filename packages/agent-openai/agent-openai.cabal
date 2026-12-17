@@ -153,6 +153,7 @@ test-suite agent-openai-test
                     , Agent.OpenAI.ErrorSpec
                     , Agent.OpenAI.FunctionalSpec
                     , Agent.OpenAI.ImageGenerationSpec
+                    , Agent.OpenAI.LeadingInstructionsSpec
                     , Agent.OpenAI.LoginSpec
                     , Agent.OpenAI.LiveSpec
                     , Agent.OpenAI.LoopBackendSpec
