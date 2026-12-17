@@ -33,7 +33,7 @@ import Agent.OpenAI.Http
     , stepCodexStreamResponse
     )
 import Agent.OpenAI.ModelMetadata (isCodexResponsesLiteModel)
-import Agent.OpenAI.Request (sanitizeCodexRequest)
+import Agent.OpenAI.Request (sanitizeCodexRequest, withLeadingInstructions)
 import Agent.OpenAI.RequestIdentity
     ( CodexRequestKind(..)
     , codexAttributionHeaders
@@ -322,7 +322,8 @@ makeCodexRequest options baseUrl accessToken accountId turnState request = do
     let requestBody =
             addClientMetadataToPayload (codexClientMetadata identity) $
                 Aeson.toJSON
-                    (sanitizeCodexRequest request) { OpenAI.stream = Just True }
+                    (sanitizeCodexRequest (withLeadingInstructions request))
+                        { OpenAI.stream = Just True }
         addBetaFeaturesHeader req = do
             req
             forM_ (codexAttributionHeaders identity) \(name, value) ->

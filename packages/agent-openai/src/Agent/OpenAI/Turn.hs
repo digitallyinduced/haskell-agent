@@ -8,6 +8,7 @@ module Agent.OpenAI.Turn
     , closeTurnConnection
     , sendTurn
     , sendTurnWithOptions
+    , sendTurnWithEvents
     ) where
 
 import Agent.Error (ApiError)
@@ -18,6 +19,11 @@ import Agent.Responses.Types
 import qualified Agent.Responses.Types as Responses (ResponseCreateParams(..))
 import Agent.Transport.SessionResource
 import Agent.Turn (runTurn)
+import Agent.OpenAI.Request
+    ( instructionsTrailInput
+    , leadingInstructionsMessage
+    , withLeadingInstructions
+    )
 import qualified Agent.OpenAI.WebSocketClient as WebSocket
 import Control.Monad (forM_)
 import Data.IORef
@@ -33,6 +39,9 @@ data TurnConnection = TurnConnection
 data Transcript = Transcript
     { responseId :: !Text
     , items :: ![ResponseItem]
+    , leadingInstructions :: !(Maybe Text)
+      -- ^ The instructions the chain's first request moved into its leading
+      -- developer message ('withLeadingInstructions').
     }
 
 -- | Acquire one credential's conversation. Failed submissions release the
@@ -84,20 +93,40 @@ sendTurn = sendTurnWithOptions WebSocket.defaultCodexWsOptions
 sendTurnWithOptions
     :: WebSocket.CodexWsOptions -> TurnConnection -> ResponseCreateParams -> Maybe Text
     -> IO (Either ApiError Response)
-sendTurnWithOptions options connection request previous = runTurn $
+sendTurnWithOptions options connection request previous =
+    sendTurnWithEvents options connection request previous (pure ()) (const (pure ()))
+
+-- | Observe provisional output. Reset the preview before every physical retry;
+-- committed history and retry/connection ownership remain unchanged.
+sendTurnWithEvents
+    :: WebSocket.CodexWsOptions -> TurnConnection -> ResponseCreateParams -> Maybe Text
+    -> IO () -> WebSocket.StreamEventCallback -> IO (Either ApiError Response)
+sendTurnWithEvents options connection request previous reset onEvent = runTurn $
     runSessionResource connection.resource connection.credential \socket _ fresh -> do
         known <- readIORef connection.transcript
-        let input = requestItems request
-            prior = case known of
-                Just recorded | previous == Just recorded.responseId -> Just recorded.items
+        let chain = case known of
+                Just recorded | previous == Just recorded.responseId -> Just recorded
                 _ -> Nothing
+            prior = fmap (.items) chain
+            (prepared, leading) = case previous of
+                Nothing ->
+                    let complete = withLeadingInstructions request
+                    in (complete, if isJust request.instructions && isNothing complete.instructions
+                        then request.instructions else Nothing)
+                Just _ ->
+                    let chainInstructions = chain >>= (.leadingInstructions)
+                    in (continuation chainInstructions request, chainInstructions)
+            input = requestItems prepared
             replay = fresh && isJust previous && isJust prior
-            history = maybe input (<> input) prior
+            history =
+                (if replay then withLeadingMessage prepared leading else id)
+                    (maybe input (<> input) prior)
             outgoing = if replay
-                then request { Responses.input = Just (ResponseInputItems history) }
-                else request
-        result <- WebSocket.sendWsRequestOnceWithOptions options socket outgoing
-            (if replay then Nothing else previous)
+                then prepared { Responses.input = Just (ResponseInputItems history) }
+                else prepared
+        reset
+        result <- WebSocket.sendWsRequestOnceWithEvents options socket outgoing
+            (if replay then Nothing else previous) onEvent
         forM_ result \response ->
             -- Stored continuations from before this handle remain opaque.
             -- A complete request must establish history before local replay.
@@ -106,8 +135,33 @@ sendTurnWithOptions options connection request previous = runTurn $
                 else writeIORef connection.transcript (Just Transcript
                     { responseId = response.responseId
                     , items = replayFromLatestCheckpoint isCheckpoint (history <> response.output)
+                    , leadingInstructions = leading
                     })
         pure result
+
+-- | A continuation of a chain whose first request moved these instructions
+-- into its leading developer message leaves the field out: the server keeps
+-- the history of @previous_response_id@, and the field would be appended and
+-- billed again on every request. A continuation of a chain this connection
+-- did not start, e.g. a stored response id, or one whose instructions changed
+-- keeps the field: uncached, but complete.
+continuation :: Maybe Text -> ResponseCreateParams -> ResponseCreateParams
+continuation chainInstructions request
+    | maybe False instructionsTrailInput request.model
+    , isJust request.instructions
+    , chainInstructions == request.instructions =
+        request { Responses.instructions = Nothing }
+    | otherwise = request
+
+-- | A replay of a chain that left its instructions out restores its leading
+-- message when a compaction checkpoint dropped it from the history.
+withLeadingMessage :: ResponseCreateParams -> Maybe Text -> [ResponseItem] -> [ResponseItem]
+withLeadingMessage request leading history = case leading of
+    Just instructionText
+        | isNothing request.instructions
+        , take 1 history /= [leadingInstructionsMessage instructionText] ->
+            leadingInstructionsMessage instructionText : history
+    _ -> history
 
 requestItems :: ResponseCreateParams -> [ResponseItem]
 requestItems request = case request.input of

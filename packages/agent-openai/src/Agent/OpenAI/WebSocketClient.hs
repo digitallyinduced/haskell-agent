@@ -17,6 +17,7 @@ module Agent.OpenAI.WebSocketClient
     , sendWsRequest
     , sendWsRequestWithOptions
     , sendWsRequestOnceWithOptions
+    , sendWsRequestOnceWithEvents
     , sendWsRequestWithEvents
     , sendWsRequestWithSteering
     , sendWsRequestWithEventsPreservingTurnState
@@ -775,13 +776,19 @@ sendWsRequestOnceWithOptions
     :: CodexWsOptions -> CodexConn -> ResponseCreateParams -> Maybe Text
     -> IO (Either ApiError Response)
 sendWsRequestOnceWithOptions options cc request previousResponseId =
+    sendWsRequestOnceWithEvents options cc request previousResponseId (const (pure ()))
+
+sendWsRequestOnceWithEvents
+    :: CodexWsOptions -> CodexConn -> ResponseCreateParams -> Maybe Text
+    -> StreamEventCallback -> IO (Either ApiError Response)
+sendWsRequestOnceWithEvents options cc request previousResponseId onEvent =
         sendWsRequestWithEventsAndOptions
             FinishNormalTurnState
             options
             cc
             request
             previousResponseId
-            (\_ -> pure ())
+            onEvent
 
 -- | Retry short-lived provider responses on the current WebSocket. Connection
 -- failures and connection-limit responses are deliberately excluded because
