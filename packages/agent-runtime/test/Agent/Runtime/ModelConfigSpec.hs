@@ -52,6 +52,8 @@ spec = describe "Agent.Runtime.ModelConfig" do
             `shouldBe` Just 200_000
         catalogContextWindowFor catalog "claude-code" "claude-opus-5-5"
             `shouldBe` Just 1_000_000
+        catalogContextWindowFor catalog "claude-code" "claude-opus-5-6"
+            `shouldBe` Just 1_000_000
         fmap
             (\model ->
                 ( model.catalogModelConnectionId
@@ -65,6 +67,23 @@ spec = describe "Agent.Runtime.ModelConfig" do
                 Just
                     ( "claude-code"
                     , "claude-opus-5-5"
+                    , ClaudeCodeDialect
+                    , Just "medium"
+                    , False
+                    )
+        fmap
+            (\model ->
+                ( model.catalogModelConnectionId
+                , model.catalogModelWireId
+                , model.catalogModelDialect
+                , model.catalogModelDefaultReasoningEffort
+                , model.catalogModelDefault
+                ))
+            (catalogModelById catalog "claude-opus-5-6")
+            `shouldBe`
+                Just
+                    ( "claude-code"
+                    , "claude-opus-5-6"
                     , ClaudeCodeDialect
                     , Just "medium"
                     , False
