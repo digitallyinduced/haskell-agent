@@ -84,6 +84,7 @@ spec = do
                     , "opus"
                     , "claude-fable-5-1"
                     , "claude-opus-5-5"
+                    , "claude-opus-5-6"
                     ]
 
         it "tags every option with its provider" do
